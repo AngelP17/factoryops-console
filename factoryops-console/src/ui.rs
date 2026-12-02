@@ -48,7 +48,7 @@ fn render_infrastructure_panel(f: &mut Frame, app: &App, area: Rect) {
         .split(area);
     
     let block = Block::default()
-        .title(" Infrastructure Pulse ")
+        .title(" SIMULATION: Infrastructure Pulse ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan));
     

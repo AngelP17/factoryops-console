@@ -1,128 +1,54 @@
 # FactoryOps Console
 
-[![Rust](https://img.shields.io/badge/Rust-2021-orange)](https://www.rust-lang.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/AngelP17/factoryops-console/actions/workflows/ci.yml/badge.svg)](https://github.com/AngelP17/factoryops-console/actions/workflows/ci.yml)
 
-A high-performance, asynchronous Terminal User Interface (TUI) for monitoring manufacturing infrastructure in headless, bandwidth-constrained environments.
+An asynchronous Rust terminal dashboard prototype for manufacturing infrastructure. The current implementation uses **synthetic telemetry only**. It does not poll real equipment, implement Modbus, or provide production diagnostics.
 
-## 🏭 Overview
+## Quick start
 
-Zero-dependency static binary (~3MB) that deploys via `scp` and runs directly in SSH sessions. Built with Rust and Tokio for real-time infrastructure diagnostics.
+Install stable Rust, then run from the repository root:
 
-## 🚀 Quick Start
-
-```bash
-# Run in simulation mode
-cargo run
-
-# Build release binary (~3MB)
-cargo build --release
-
-# Deploy to production
-scp target/release/factoryops-console user@factory-server:/usr/local/bin/
+```sh
+cargo run --locked --manifest-path factoryops-console/Cargo.toml
+cargo test --locked --manifest-path factoryops-console/Cargo.toml
+cargo build --release --locked --manifest-path factoryops-console/Cargo.toml
 ```
 
-## ⌨️ Controls
+The release binary is built in `factoryops-console/target/release/`. Rust dependencies are recorded in Cargo.lock; no static-linking or fixed binary-size guarantee is made.
 
-| Key | Function |
-|-----|----------|
-| `q` / `Esc` | Quit |
-| `↑` / `↓` | Scroll logs |
-| `a` | Toggle auto-scroll |
-| `r` | Force device refresh |
+## Controls
 
-## 🏗️ Architecture
+| Key | Action |
+|---|---|
+| q / Esc | Exit |
+| Up / Down | Scroll logs |
+| a | Toggle automatic scrolling |
+| r | Refresh synthetic device states |
+
+## Architecture
 
 ```mermaid
-graph TB
-    subgraph Terminal["Terminal Layer"]
-        STDIN[("stdin")]
-        STDOUT[("stdout")]
-        RAW["Raw Mode"]
-    end
-    
-    subgraph EventLoop["Async Event Loop"]
-        SELECT["tokio::select!"]
-        INPUT["Input Events"]
-        TICK["Tick Timer (250ms)"]
-        DEVICE["Device Timer (3s)"]
-    end
-    
-    subgraph Model["App State"]
-        CPU["cpu_history<br/>Vec&lt;u64&gt; (200)"]
-        MEM["memory_history<br/>Vec&lt;u64&gt; (200)"]
-        DEVICES["devices<br/>Vec&lt;Device&gt;"]
-        LOGS["logs<br/>VecDeque (1000)"]
-    end
-    
-    subgraph View["UI Rendering"]
-        INFRA["Infrastructure Panel<br/>Sparklines"]
-        GRID["Device Grid<br/>Table"]
-        LOGP["Log Panel<br/>List + Regex"]
-    end
-    
-    STDIN --> SELECT
-    SELECT --> INPUT
-    SELECT --> TICK
-    SELECT --> DEVICE
-    INPUT --> Model
-    TICK --> Model
-    DEVICE --> Model
-    Model --> View
-    View --> STDOUT
-    
-    style Terminal fill:#2d3748,stroke:#4a5568,color:#e2e8f0
-    style EventLoop fill:#1a365d,stroke:#2b6cb0,color:#bee3f8
-    style Model fill:#22543d,stroke:#38a169,color:#c6f6d5
-    style View fill:#553c9a,stroke:#805ad5,color:#d6bcfa
+flowchart LR
+    A[Keyboard events] --> E[Tokio event loop]
+    B[250 ms timer] --> E
+    C[3 s synthetic device timer] --> E
+    E --> S[Bounded application state]
+    S --> R[Ratatui rendering]
+    R --> T[Terminal]
 ```
 
-## 📦 Module Structure
+The state holds up to 200 samples per telemetry series and 1000 log entries. A terminal guard attempts cleanup on normal exit, startup errors and Rust unwinding; forced termination such as SIGKILL cannot guarantee cleanup.
 
-```mermaid
-graph LR
-    subgraph src["src/"]
-        MAIN["main.rs<br/>Entry + Terminal"]
-        APP["app.rs<br/>State + Events"]
-        UI["ui.rs<br/>Rendering"]
-    end
-    
-    MAIN --> APP
-    MAIN --> UI
-    APP --> UI
-    
-    style MAIN fill:#c53030,stroke:#e53e3e,color:#fff
-    style APP fill:#d69e2e,stroke:#ecc94b,color:#1a202c
-    style UI fill:#2b6cb0,stroke:#4299e1,color:#fff
-```
+## Reproducible evidence
 
-## 🔩 Device Monitoring
+The CI workflow runs the Rust tests and a locked release build, exercises the release executable inside a Linux pseudo-terminal, checks terminal restoration, and uploads a raw ANSI session transcript plus measured binary size. These results are specific to the commit, runner and build. No throughput or latency benchmark is asserted.
 
-Pre-configured manufacturing equipment:
+See the [Actions runs](https://github.com/AngelP17/factoryops-console/actions/workflows/ci.yml) for the actual artifacts. The simulation is not a production deployment or hardware validation.
 
-| Device | IP | Protocol |
-|--------|-----|----------|
-| Line-1-Printer | 192.168.10.15 | TCP 9100 |
-| Pack-Station-A | 192.168.10.22 | TCP |
-| STAC6-Drive-01 | 192.168.10.30 | Modbus |
-| Line-2-Printer | 192.168.10.16 | TCP 9100 |
-| Quality-Scanner | 192.168.10.45 | TCP |
+## Contributing
 
-## 🛠️ Tech Stack
+Start with a reproducible issue, synthetic fixture, or failing test. Run the locked test suite before opening a PR. Good first tasks include a deterministic synthetic telemetry generator and rendering snapshots. Real device integration should use a separately reviewed, read-only adapter and a mock protocol endpoint.
 
-- **Rust** 2021 Edition
-- **ratatui** – Terminal UI
-- **crossterm** – Cross-platform terminal control
-- **tokio** – Async runtime
+## License
 
-## 📚 Documentation
-
-See [docs/documentation.md](docs/documentation.md) for full technical details.
-
-## 📜 License
-
-MIT – Open source for manufacturing engineering community
-
----
-
-**Author**: Angel Pinzon | [apinzon.dev](https://apinzon.dev)
+The Cargo package declares MIT; see the repository owner for licensing clarification until a complete license file is present.

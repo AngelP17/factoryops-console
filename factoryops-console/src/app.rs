@@ -12,8 +12,7 @@ use crate::ui;
 pub enum Event {
     Input(CEvent),
     Tick,
-    DeviceUpdate(usize, DeviceStatus),
-    LogEntry(String),
+    DeviceRefresh,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,7 +78,7 @@ impl App {
         
         let mut logs = VecDeque::new();
         logs.push_back("[INFO] FactoryOps Console initialized".to_string());
-        logs.push_back("[INFO] Monitoring 5 manufacturing devices".to_string());
+        logs.push_back("[INFO] SIMULATION: 5 synthetic manufacturing devices".to_string());
         logs.push_back("[WARN] High memory usage detected on Line-1-Printer history".to_string());
         
         Self {
@@ -153,8 +152,9 @@ impl App {
                 }
             }
             KeyCode::Char('r') => {
-                self.logs.push_back("[INFO] Manual device refresh triggered".to_string());
+                self.logs.push_back("[INFO] Manual simulated device refresh".to_string());
                 self.prune_logs();
+                self.simulate_device_checks();
             }
             _ => {}
         }
@@ -162,7 +162,7 @@ impl App {
     
     pub fn update_device(&mut self, index: usize, status: DeviceStatus) {
         if let Some(device) = self.devices.get_mut(index) {
-            let old_status = device.status.clone();
+            let old_status = device.status;
             device.status = status;
             device.last_check = Instant::now();
             
@@ -192,7 +192,7 @@ impl App {
         let updates: Vec<(usize, DeviceStatus)> = self.devices
             .iter()
             .enumerate()
-            .filter_map(|(idx, device)| {
+            .map(|(idx, _device)| {
                 let roll = rng.gen_range(0..100);
                 let new_status = if roll < 70 {
                     DeviceStatus::Online
@@ -203,13 +203,7 @@ impl App {
                     DeviceStatus::Offline
                 };
                 
-                let current_status = device.status;
-                if current_status != new_status || 
-                   matches!(new_status, DeviceStatus::HighLatency(_)) {
-                    Some((idx, new_status))
-                } else {
-                    None
-                }
+                (idx, new_status)
             })
             .collect();
         
@@ -264,7 +258,6 @@ pub async fn run_app<B: Backend>(
     
     loop {
         let event = tokio::select! {
-            biased;
             
             maybe_event = reader.next().fuse() => {
                 match maybe_event {
@@ -286,8 +279,7 @@ pub async fn run_app<B: Backend>(
             }
             
             _ = device_timer.tick() => {
-                app.simulate_device_checks();
-                continue;
+                Event::DeviceRefresh
             }
         };
         
@@ -300,7 +292,7 @@ pub async fn run_app<B: Backend>(
             Event::Tick => {
                 app.on_tick();
             }
-            _ => {}
+            Event::DeviceRefresh => app.simulate_device_checks(),
         }
         
         terminal.draw(|f| ui::render(f, app))?;
@@ -311,4 +303,39 @@ pub async fn run_app<B: Backend>(
     }
     
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_and_log_buffers_remain_bounded() {
+        let mut app = App::new();
+        for _ in 0..40_000 {
+            app.on_tick();
+        }
+        assert_eq!(app.cpu_history.len(), 200);
+        assert_eq!(app.memory_history.len(), 200);
+        assert!(app.logs.len() <= app.max_logs);
+        assert!(app.log_scroll < app.logs.len());
+    }
+
+    #[test]
+    fn manual_refresh_updates_every_check_timestamp() {
+        let mut app = App::new();
+        let old = Instant::now() - Duration::from_secs(60);
+        for device in &mut app.devices {
+            device.last_check = old;
+        }
+        app.on_key(KeyCode::Char('r'));
+        assert!(app.devices.iter().all(|device| device.last_check > old));
+    }
+
+    #[test]
+    fn quit_sets_exit_flag() {
+        let mut app = App::new();
+        app.on_key(KeyCode::Esc);
+        assert!(app.should_quit);
+    }
 }
