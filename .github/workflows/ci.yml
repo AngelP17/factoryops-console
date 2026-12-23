@@ -1,0 +1,47 @@
+name: FactoryOps CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - name: Build the static Linux download, as the release does
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add "$(uname -m)-unknown-linux-musl"
+          cargo build --release --locked --target "$(uname -m)-unknown-linux-musl"
+      - if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked
+          python3 scripts/terminal_smoke.py
+          python3 scripts/soak.py --minutes 2
+          python3 -m venv "$RUNNER_TEMP/modbus"
+          "$RUNNER_TEMP/modbus/bin/pip" install --quiet "pymodbus<4"
+          "$RUNNER_TEMP/modbus/bin/python" scripts/modbus_interop.py
+          sh scripts/install_test.sh
+      - if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: factoryops-terminal-evidence-${{ matrix.os }}
+          path: evidence/
+          if-no-files-found: ignore

@@ -1,0 +1,52 @@
+# Push a tag like v0.3.0 to publish downloads for people without Rust.
+# The release stays a hidden draft until every platform has built.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  TAG: ${{ github.ref_name }}
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --draft --title "$TAG" --generate-notes
+  build:
+    needs: draft
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, file: factoryops }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, file: factoryops }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, file: factoryops.exe }
+          - { os: macos-latest, target: aarch64-apple-darwin, file: factoryops }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo test --locked
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package and upload
+        shell: bash
+        run: |
+          name="factoryops-${{ matrix.target }}.tar.gz"
+          tar -czf "$name" README.md LICENSE examples -C "target/${{ matrix.target }}/release" "${{ matrix.file }}"
+          gh release upload "$TAG" "$name" --clobber
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          gh release download "$TAG" --pattern '*.tar.gz'
+          sha256sum factoryops-*.tar.gz > SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber
+          gh release edit "$TAG" --draft=false --latest

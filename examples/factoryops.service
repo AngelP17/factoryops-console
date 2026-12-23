@@ -1,0 +1,27 @@
+# systemd unit. Copy to /etc/systemd/system/, then:
+#   sudo useradd --system --no-create-home factoryops
+#   sudo install -d -o factoryops /var/lib/factoryops
+#   put devices.toml in /var/lib/factoryops
+#   sudo systemctl enable --now factoryops
+[Unit]
+Description=FactoryOps device monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# The program reports when it is ready and keeps confirming that checks are running.
+# If it goes quiet for two minutes, systemd restarts it.
+Type=notify
+WatchdogSec=120
+User=factoryops
+WorkingDirectory=/var/lib/factoryops
+ExecStart=/usr/local/bin/factoryops watch --headless --metrics 127.0.0.1:9464
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/factoryops
+
+[Install]
+WantedBy=multi-user.target

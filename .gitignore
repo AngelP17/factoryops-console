@@ -1,0 +1,8 @@
+/target/
+/evidence/
+/tmp/
+
+# Real device lists and logs describe a private network. Keep them out of git.
+/devices.toml
+*.local.toml
+*.jsonl

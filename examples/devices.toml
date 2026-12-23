@@ -1,0 +1,60 @@
+# Copy this file to devices.toml and replace the entries with your own devices.
+# devices.toml is git-ignored: a real device list describes a private network.
+# The 192.0.2.x addresses below are reserved for documentation and never answer.
+
+[monitor]
+interval_secs = 10     # how often each device is checked
+# timeout_ms = 2000    # lookup, connection and reply. Default 2000, or 4000 on Windows
+slow_ms = 500          # slower than this is a warning
+fail_after = 2         # failed checks in a row before "down"
+recover_after = 1      # good checks in a row before "up" again
+max_concurrent = 32    # most checks in flight at once
+event_log = "events.jsonl"                          # used by `factoryops report`
+# on_change = ["/usr/local/bin/notify-maintenance"] # gets each alert as JSON on stdin
+# Ping something outside this computer while checks are running, so you hear about it
+# if the monitor itself stops. Works with healthchecks.io and similar services.
+# heartbeat = ["curl", "-fsS", "-m", "8", "-o", "/dev/null", "https://hc-ping.com/your-check-id"]
+# heartbeat_secs = 60
+
+# A switch. Devices behind it point here with depends_on, so one dead switch
+# raises one alert, not one for every device behind it.
+[[device]]
+name = "Line 1 switch"
+host = "192.0.2.1"
+port = 443
+group = "Line 1"
+location = "Panel 3, top shelf"
+
+# A label printer that speaks ZPL. Also reports labels, ribbon, head and pause.
+[[device]]
+name = "Line 1 label printer"
+host = "192.0.2.20"
+probe = "printer"
+group = "Line 1"
+location = "End of conveyor"
+depends_on = "Line 1 switch"
+interval_secs = 30     # status checks share the queue with print jobs, so go easy
+
+# A controller read over Modbus TCP. Reads one register, never writes.
+[[device]]
+name = "Oven controller"
+host = "192.0.2.30"
+probe = "modbus"
+group = "Line 1"
+depends_on = "Line 1 switch"
+modbus = { register = 0, label = "Oven", units = "C", scale = 0.1, signed = true, max = 200 }
+
+# A device with a web page.
+[[device]]
+name = "Shipping scale"
+host = "192.0.2.40"
+probe = "http"
+path = "/"
+group = "Shipping"
+
+# Anything else: just see whether the port opens.
+[[device]]
+name = "Shipping scanner"
+host = "192.0.2.41"
+port = 2112
+group = "Shipping"
