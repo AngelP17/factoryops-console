@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
-- The shift report no longer counts the time after a crash or power cut as watched. The log gets a line every five minutes while checks are running, and the report believes nothing beyond the last one.
+- The shift report no longer counts the time after a crash or power cut as watched. The log gets a line every five minutes while checks are running, and the report believes nothing beyond the last one. An outage stops counting there too, and starts again if the device is still down.
 - That line also finds a full disk on a quiet day, when no device change would have.
 - `validate` refuses a Modbus `min` or `max` of `nan` or `inf`, which could never raise a warning.
 
