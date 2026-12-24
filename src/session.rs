@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use crate::alive::Alive;
 use crate::config::Config;
 use crate::engine::{CheckResult, Engine};
-use crate::events::{EventLog, Record};
+use crate::events::{EventLog, Record, ALIVE_EVERY};
 use crate::hook::Hook;
 use crate::metrics::Metrics;
 use crate::monitor::{Event, Health, Monitor};
@@ -35,6 +35,7 @@ pub struct Session {
     last_result: Option<Instant>,
     /// Longest normal silence between two finished checks.
     stale_after: Duration,
+    last_saved: Option<Instant>,
     log_failing: bool,
     problems: mpsc::Receiver<String>,
     /// Keeps `problems` open when there is no alert program.
@@ -78,6 +79,7 @@ impl Session {
             alive: Alive::start(settings, problem_sender.clone()),
             last_result: None,
             stale_after,
+            last_saved: None,
             log_failing: false,
             problems,
             _problem_sender: problem_sender,
@@ -107,13 +109,7 @@ impl Session {
             self.engine.check_now(index);
         }
         for event in &update.events {
-            if let Some(log) = &mut self.log {
-                let written = log.write(&Record::Change(event.clone()));
-                self.log_failing = written.is_err();
-                if let Err(error) = written {
-                    self.notice = Some(format!("{error:#}"));
-                }
-            }
+            self.save(&Record::Change(event.clone()));
             if event.alert && self.hook.as_ref().is_some_and(|hook| !hook.send(event)) {
                 self.notice = Some("alert program is too slow, some alerts were skipped".into());
             }
@@ -125,15 +121,31 @@ impl Session {
         update.events
     }
 
+    fn save(&mut self, record: &Record) {
+        if let Some(log) = &mut self.log {
+            let written = log.write(record);
+            self.log_failing = written.is_err();
+            if let Err(error) = written {
+                self.notice = Some(format!("{error:#}"));
+            }
+        }
+    }
+
     /// Refresh the metrics page and say "still alive". Call about once a second.
     pub fn publish(&mut self) {
         let fresh_until = self.last_result.map(|at| at + self.stale_after);
+        let checking = fresh_until.is_some_and(|until| Instant::now() < until);
+        // On a quiet day this is the only thing that notices a full disk, and the only proof
+        // for the shift report that somebody was watching.
+        if checking && self.last_saved.is_none_or(|at| at.elapsed() >= ALIVE_EVERY) {
+            self.last_saved = Some(Instant::now());
+            self.save(&Record::Alive { at: Utc::now() });
+        }
         let saving = !self.log_failing;
         if let Some(metrics) = &self.metrics {
             metrics.publish(&self.monitor, fresh_until.filter(|_| saving));
         }
         let monitor = &self.monitor;
-        let checking = fresh_until.is_some_and(|until| Instant::now() < until);
         self.alive.tick(checking, saving, || {
             serde_json::json!({
                 "devices": monitor.devices.len(),
@@ -161,5 +173,33 @@ impl Session {
             Some(log) => log.write(&Record::Stopped { at: Utc::now() }),
             None => Ok(()),
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// `/dev/full` answers every write with "no space left on device".
+    #[tokio::test]
+    async fn a_full_disk_is_noticed_even_when_no_device_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut config = Config::parse(&format!(
+            "[[device]]\nname = \"plc\"\nhost = \"127.0.0.1\"\nport = {port}\n"
+        ))
+        .unwrap();
+        config.settings.event_log = Some(dir.path().join("events.jsonl"));
+        let mut session = Session::start(&config, None).await.unwrap();
+        session.next().await;
+        session.publish();
+        assert!(!session.log_failing);
+
+        session.log = Some(EventLog::open("/dev/full".as_ref()).unwrap());
+        session.last_saved = Instant::now().checked_sub(ALIVE_EVERY);
+        session.publish();
+        assert!(session.log_failing);
+        assert!(session.notice.unwrap().contains("event log"));
     }
 }

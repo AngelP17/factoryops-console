@@ -289,6 +289,9 @@ impl Config {
                     if !m.scale.is_finite() || m.scale == 0.0 {
                         problem("modbus scale must be a number other than 0".into());
                     }
+                    if [m.min, m.max].iter().flatten().any(|v| !v.is_finite()) {
+                        problem("modbus min and max must be ordinary numbers".into());
+                    }
                     if let (Some(min), Some(max)) = (m.min, m.max) {
                         if min > max {
                             problem("modbus min is higher than max".into());
@@ -431,6 +434,18 @@ mod tests {
         let typo = "[[device]]\nname = \"a\"\nhost = \"192.0.2.1\"\nprot = 80\n";
         let error = Config::parse(typo).unwrap_err().to_string();
         assert!(error.contains("prot"), "{error}");
+    }
+
+    #[test]
+    fn rejects_a_limit_that_could_never_warn() {
+        for limit in ["min = nan", "max = nan", "max = inf"] {
+            let text = format!(
+                "[[device]]\nname = \"oven\"\nhost = \"192.0.2.1\"\nprobe = \"modbus\"\n\
+                 modbus = {{ register = 1, {limit} }}\n"
+            );
+            let error = Config::parse(&text).unwrap_err().to_string();
+            assert!(error.contains("must be ordinary numbers"), "{error}");
+        }
     }
 
     #[test]

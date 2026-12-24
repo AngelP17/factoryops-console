@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write as _};
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, TimeDelta, Utc};
@@ -12,11 +13,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::monitor::{Event, Health};
 
+/// How often a run that is still checking says so in the log.
+pub const ALIVE_EVERY: Duration = Duration::from_secs(5 * 60);
+/// A run that wrote nothing for longer than this was not watching.
+const LONGEST_SILENCE: TimeDelta = TimeDelta::minutes(11);
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Record {
-    Started { at: DateTime<Utc>, devices: usize },
-    Stopped { at: DateTime<Utc> },
+    Started {
+        at: DateTime<Utc>,
+        devices: usize,
+    },
+    Stopped {
+        at: DateTime<Utc>,
+    },
+    /// Checks are finishing and results can be saved.
+    Alive {
+        at: DateTime<Utc>,
+    },
     Change(Event),
 }
 
@@ -97,6 +112,8 @@ impl Report {
         let mut watched = TimeDelta::zero();
         let mut session: Option<DateTime<Utc>> = None;
         let mut last_seen = from;
+        // Older logs have no "alive" lines, so silence inside a run means nothing there.
+        let mut says_alive = false;
 
         let mut close_session = |start: Option<DateTime<Utc>>, end: DateTime<Utc>| {
             if let Some(start) = start {
@@ -105,11 +122,15 @@ impl Report {
         };
         for record in records {
             let at = match &record {
-                Record::Started { at, .. } | Record::Stopped { at } => *at,
+                Record::Started { at, .. } | Record::Stopped { at } | Record::Alive { at } => *at,
                 Record::Change(event) => event.at,
             };
             if at > to {
                 break;
+            }
+            let silent = says_alive && at - last_seen > LONGEST_SILENCE;
+            if silent && session.is_some() {
+                close_session(session.replace(at), last_seen);
             }
             match record {
                 Record::Started { at, .. } => {
@@ -117,11 +138,13 @@ impl Report {
                     close_session(session.take(), last_seen);
                     abandon(&mut open, &mut outages, last_seen);
                     session = Some(at);
+                    says_alive = false;
                 }
                 Record::Stopped { at } => {
                     close_session(session.take(), at);
                     abandon(&mut open, &mut outages, at);
                 }
+                Record::Alive { .. } => says_alive = true,
                 Record::Change(event) => {
                     if event.to == Health::Down {
                         open.insert(
@@ -148,7 +171,13 @@ impl Report {
             }
             last_seen = at;
         }
-        close_session(session, to);
+        if to - last_seen > LONGEST_SILENCE {
+            // Killed, or cut off by a power failure, and never started again.
+            close_session(session, last_seen);
+            abandon(&mut open, &mut outages, last_seen);
+        } else {
+            close_session(session, to);
+        }
         outages.extend(open.into_values());
         outages.retain(|o| o.end.is_none_or(|end| end > from));
         outages.sort_by_key(|o| o.start);
@@ -375,9 +404,45 @@ mod tests {
                 at: at(40),
                 devices: 1,
             },
+            Record::Alive { at: at(50) },
         ];
         let report = Report::build(records, 0, at(0), at(60));
         assert_eq!(report.watched_secs, 30 * 60);
+    }
+
+    #[test]
+    fn a_killed_monitor_does_not_count_as_watching() {
+        let killed = || {
+            vec![
+                Record::Started {
+                    at: at(0),
+                    devices: 2,
+                },
+                Record::Alive { at: at(0) },
+                change(1, "plc", Health::Unknown, Health::Up, "answering"),
+                change(4, "scale", Health::Up, Health::Down, "no answer"),
+                Record::Alive { at: at(5) },
+            ]
+        };
+        let report = Report::build(killed(), 0, at(0), at(720));
+        assert_eq!(report.watched_secs, 5 * 60);
+        assert!(report.outages[0].end_unknown);
+        // Moments after the last sign of life it still counts as running.
+        let report = Report::build(killed(), 0, at(0), at(10));
+        assert_eq!(report.watched_secs, 10 * 60);
+        assert!(!report.outages[0].end_unknown);
+    }
+
+    #[test]
+    fn a_long_silence_in_the_middle_does_not_count_either() {
+        let mut records = vec![Record::Started {
+            at: at(0),
+            devices: 1,
+        }];
+        // The computer slept from minute 10 to minute 70.
+        records.extend([0, 5, 10, 70, 75].map(|minute| Record::Alive { at: at(minute) }));
+        let report = Report::build(records, 0, at(0), at(80));
+        assert_eq!(report.watched_secs, 20 * 60);
     }
 
     #[test]
