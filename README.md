@@ -30,7 +30,7 @@ The screens on this page are recordings of that demo. The devices are pretend. T
 - **One dead switch, one alert.** Say which switch a device sits behind. When the switch dies, its devices are marked "behind" and stay quiet.
 - **Sees problems on devices that are still up.** Out of labels, print head open, oven over its limit, web page returning errors.
 - **Ignores blips.** A device is down after two failed checks in a row, not one. You can change that.
-- **Writes the shift handoff.** `factoryops report` turns the event log into a Markdown table of outages, time down and causes.
+- **Writes the shift handoff.** `factoryops report` turns the event log into a Markdown table of outages, time down and causes. It also says how long monitoring really ran, and does not count time after a crash or power cut.
 
 ![A label printer that is reachable but out of labels](docs/screenshots/printer.svg)
 
@@ -89,7 +89,7 @@ Set `on_change` in the config to any program. It receives each alert as JSON on 
 
 A monitor that dies silently is worse than none. Three ways to hear about it:
 
-- **Heartbeat.** Set `heartbeat` to a command that pings a service outside this computer, such as [healthchecks.io](https://healthchecks.io). It runs only while checks are finishing and results can be saved. A power cut, a hang, a full disk or a lost uplink all stop it reaching that service.
+- **Heartbeat.** Set `heartbeat` to a command that pings a service outside this computer, such as [healthchecks.io](https://healthchecks.io). It runs only while checks are finishing and results can be saved. A power cut, a hang or a lost uplink stop it reaching that service, and so does a full disk within five minutes, if `event_log` is set.
 - **systemd watchdog.** The [example service](examples/factoryops.service) restarts the program if it stops confirming that it is working.
 - **`/healthz`.** With `--metrics`, it answers 200 while checks are running and 503 when they are not. `factoryops_last_check_timestamp_seconds` gives Grafana the same signal.
 
@@ -141,6 +141,8 @@ Each device has its own task, so a hung one only delays itself. The monitor has 
 | Every failure type is told apart over real sockets | `tests/devices.rs` |
 | A dead switch raises one alert, whatever order checks finish in | `src/monitor.rs`, `tests/devices.rs` |
 | A stopped printer's cause is read from its error flags | `tests/devices.rs` |
+| A killed or sleeping monitor does not count as watching | `src/events.rs` |
+| A full disk is noticed even when no device changes | `src/session.rs` |
 | Health expires if checks stop, even with the web server still running | `src/metrics.rs` |
 | Outage to alert, metrics, clean stop and report, in the real program | `tests/cli.rs` |
 | The terminal is restored after q, Ctrl-C, kill and a dropped SSH session | `scripts/terminal_smoke.py` |

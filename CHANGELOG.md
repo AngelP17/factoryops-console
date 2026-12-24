@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The shift report no longer counts the time after a crash or power cut as watched. The log gets a line every five minutes while checks are running, and the report believes nothing beyond the last one.
+- That line also finds a full disk on a quiet day, when no device change would have.
+- `validate` refuses a Modbus `min` or `max` of `nan` or `inf`, which could never raise a warning.
+
 ## 0.3.0
 
 - A printer that ignores the status query is asked for its error flags, so the alert can name the cause.
