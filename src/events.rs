@@ -131,6 +131,17 @@ impl Report {
             let silent = says_alive && at - last_seen > LONGEST_SILENCE;
             if silent && session.is_some() {
                 close_session(session.replace(at), last_seen);
+                // Nobody saw what happened in between. A device that is still down when checks
+                // resume starts a new outage there.
+                let mut still_down = open.clone();
+                abandon(&mut open, &mut outages, last_seen);
+                if let Record::Change(event) = &record {
+                    still_down.remove(&event.device);
+                }
+                for outage in still_down.values_mut() {
+                    outage.start = at;
+                }
+                open = still_down;
             }
             match record {
                 Record::Started { at, .. } => {
@@ -443,6 +454,35 @@ mod tests {
         records.extend([0, 5, 10, 70, 75].map(|minute| Record::Alive { at: at(minute) }));
         let report = Report::build(records, 0, at(0), at(80));
         assert_eq!(report.watched_secs, 20 * 60);
+    }
+
+    #[test]
+    fn an_outage_is_not_counted_while_nobody_was_watching() {
+        let records = |after: Vec<Record>| {
+            let mut records = vec![
+                Record::Started {
+                    at: at(0),
+                    devices: 1,
+                },
+                Record::Alive { at: at(0) },
+                change(2, "plc", Health::Up, Health::Down, "no answer"),
+                Record::Alive { at: at(5) },
+            ];
+            records.extend(after);
+            records
+        };
+        // Slept from minute 5 to minute 65, and the device was still down afterwards.
+        let after = vec![Record::Alive { at: at(65) }];
+        let report = Report::build(records(after), 0, at(0), at(70));
+        assert!(report.outages[0].end_unknown);
+        assert_eq!(report.outages[1].end, None);
+        let text = report.markdown();
+        assert!(text.contains("| 2 | at least 8m 0s | 5m 0s |"), "{text}");
+        // The same sleep, but the device was back when checks resumed.
+        let after = vec![change(65, "plc", Health::Down, Health::Up, "answering")];
+        let report = Report::build(records(after), 0, at(0), at(70));
+        assert_eq!(report.outages.len(), 1);
+        assert_eq!(report.outages[0].end, Some(at(5)));
     }
 
     #[test]
