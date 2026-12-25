@@ -1,6 +1,6 @@
 //! The event log (JSON lines) and the shift report built from it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write as _};
@@ -114,6 +114,8 @@ impl Report {
         let mut last_seen = from;
         // Older logs have no "alive" lines, so silence inside a run means nothing there.
         let mut says_alive = false;
+        // Devices last seen down before a silence. No check has confirmed them since.
+        let mut unconfirmed = BTreeSet::new();
 
         let mut close_session = |start: Option<DateTime<Utc>>, end: DateTime<Utc>| {
             if let Some(start) = start {
@@ -145,6 +147,7 @@ impl Report {
                 for outage in still_down.values_mut() {
                     outage.start = at;
                 }
+                unconfirmed = still_down.keys().cloned().collect();
                 open = still_down;
             }
             match record {
@@ -161,6 +164,7 @@ impl Report {
                 }
                 Record::Alive { .. } => says_alive = true,
                 Record::Change(event) => {
+                    let unconfirmed = unconfirmed.remove(&event.device);
                     if event.to == Health::Down {
                         open.insert(
                             event.device.clone(),
@@ -177,8 +181,12 @@ impl Report {
                         );
                     } else {
                         if let Some(mut outage) = open.remove(&event.device) {
-                            outage.end = Some(event.since.max(outage.start));
-                            outages.push(outage);
+                            // It answered its first check after the silence, so nobody ever
+                            // saw it down again.
+                            if !(unconfirmed && event.since <= outage.start) {
+                                outage.end = Some(event.since.max(outage.start));
+                                outages.push(outage);
+                            }
                         }
                         if event.to == Health::Warning && event.at >= from {
                             warnings.push(event);
@@ -496,6 +504,31 @@ mod tests {
         }];
         let report = Report::build(records(after), 0, at(0), at(70));
         assert_eq!(report.outages.len(), 1);
+    }
+
+    #[test]
+    fn devices_that_came_back_during_a_silence_add_no_second_outage() {
+        // Both were down when the computer went to sleep, and both answered the first check
+        // after it woke up. Their lines land one after the other, not at the same moment.
+        let mut second = change(65, "scale", Health::Down, Health::Up, "answering");
+        if let Record::Change(event) = &mut second {
+            event.at += TimeDelta::seconds(2);
+        }
+        let records = vec![
+            Record::Started {
+                at: at(0),
+                devices: 2,
+            },
+            Record::Alive { at: at(0) },
+            change(2, "plc", Health::Up, Health::Down, "no answer"),
+            change(2, "scale", Health::Up, Health::Down, "no answer"),
+            Record::Alive { at: at(5) },
+            change(65, "plc", Health::Down, Health::Up, "answering"),
+            second,
+        ];
+        let report = Report::build(records, 0, at(0), at(70));
+        assert_eq!(report.outages.len(), 2, "{:#?}", report.outages);
+        assert!(report.outages.iter().all(|outage| outage.end_unknown));
     }
 
     #[test]
