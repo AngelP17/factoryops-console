@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- After the monitor's computer slept, a device that was down before and answered its first check afterwards could add a second outage of 0 seconds to the shift report. It no longer does.
+
 ## 0.3.1
 
 - The shift report no longer counts the time after a crash or power cut as watched. The log gets a line every five minutes while checks are running, and the report believes nothing beyond the last one. An outage stops counting there too, and starts again if the device is still down.
