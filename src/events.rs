@@ -1,6 +1,6 @@
 //! The event log (JSON lines) and the shift report built from it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write as _};
@@ -17,6 +17,9 @@ use crate::monitor::{Event, Health};
 pub const ALIVE_EVERY: Duration = Duration::from_secs(5 * 60);
 /// A run that wrote nothing for longer than this was not watching.
 const LONGEST_SILENCE: TimeDelta = TimeDelta::minutes(11);
+/// A silence begins at most `ALIVE_EVERY` after the last line before it, and is longer than
+/// that. So a check that began later than this after that line began after the silence.
+const SILENT_AFTER: TimeDelta = TimeDelta::seconds(330);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -114,8 +117,9 @@ impl Report {
         let mut last_seen = from;
         // Older logs have no "alive" lines, so silence inside a run means nothing there.
         let mut says_alive = false;
-        // Devices last seen down before a silence. No check has confirmed them since.
-        let mut unconfirmed = BTreeSet::new();
+        // Devices last seen down before a silence, with the last line before it. No check has
+        // confirmed them since.
+        let mut unconfirmed = BTreeMap::new();
 
         let mut close_session = |start: Option<DateTime<Utc>>, end: DateTime<Utc>| {
             if let Some(start) = start {
@@ -147,7 +151,7 @@ impl Report {
                 for outage in still_down.values_mut() {
                     outage.start = at;
                 }
-                unconfirmed = still_down.keys().cloned().collect();
+                unconfirmed = still_down.keys().map(|d| (d.clone(), last_seen)).collect();
                 open = still_down;
             }
             match record {
@@ -181,9 +185,14 @@ impl Report {
                         );
                     } else {
                         if let Some(mut outage) = open.remove(&event.device) {
-                            // It answered its first check after the silence, so nobody ever
-                            // saw it down again.
-                            if !(unconfirmed && event.since <= outage.start) {
+                            // Without a failed check since the silence, nobody ever saw it
+                            // down again. Older logs do not say when the last one was.
+                            let seen_down = match (unconfirmed, event.last_failed) {
+                                (None, _) => true,
+                                (Some(before), Some(failed)) => failed > before + SILENT_AFTER,
+                                (Some(_), None) => event.since > outage.start,
+                            };
+                            if seen_down {
                                 outage.end = Some(event.since.max(outage.start));
                                 outages.push(outage);
                             }
@@ -357,6 +366,7 @@ mod tests {
             reason: reason.into(),
             failure: None,
             previous_secs: None,
+            last_failed: None,
             alert: true,
         })
     }
@@ -508,27 +518,59 @@ mod tests {
 
     #[test]
     fn devices_that_came_back_during_a_silence_add_no_second_outage() {
-        // Both were down when the computer went to sleep, and both answered the first check
-        // after it woke up. Their lines land one after the other, not at the same moment.
-        let mut second = change(65, "scale", Health::Down, Health::Up, "answering");
-        if let Record::Change(event) = &mut second {
-            event.at += TimeDelta::seconds(2);
+        // Both were down when the computer went to sleep. The scale answers two seconds after
+        // the plc, and the monitor writes that moment as both `at` and `since`.
+        let records = |scale_failed| {
+            let mut second = change(65, "scale", Health::Down, Health::Up, "answering");
+            if let Record::Change(event) = &mut second {
+                event.at += TimeDelta::seconds(2);
+                event.since = event.at;
+                event.last_failed = Some(scale_failed);
+            }
+            vec![
+                Record::Started {
+                    at: at(0),
+                    devices: 2,
+                },
+                Record::Alive { at: at(0) },
+                change(2, "plc", Health::Up, Health::Down, "no answer"),
+                change(2, "scale", Health::Up, Health::Down, "no answer"),
+                Record::Alive { at: at(5) },
+                change(65, "plc", Health::Down, Health::Up, "answering"),
+                second,
+            ]
+        };
+        // Its last failed check began just before the sleep: nobody saw it down afterwards.
+        let report = Report::build(records(at(9)), 0, at(0), at(70));
+        assert_eq!(report.outages.len(), 2, "{:#?}", report.outages);
+        assert!(report.outages.iter().all(|outage| outage.end_unknown));
+        // It failed a check after the wake-up first, so that is a second outage.
+        let report = Report::build(records(at(65)), 0, at(0), at(70));
+        assert_eq!(report.outages.len(), 3, "{:#?}", report.outages);
+        assert!(!report.outages[2].end_unknown);
+    }
+
+    #[test]
+    fn a_slow_failed_check_after_a_silence_still_counts() {
+        // The first check after the wake-up began at minute 65 and took ten minutes to fail.
+        let mut back = change(80, "plc", Health::Down, Health::Up, "answering");
+        if let Record::Change(event) = &mut back {
+            event.last_failed = Some(at(65));
         }
         let records = vec![
             Record::Started {
                 at: at(0),
-                devices: 2,
+                devices: 1,
             },
             Record::Alive { at: at(0) },
             change(2, "plc", Health::Up, Health::Down, "no answer"),
-            change(2, "scale", Health::Up, Health::Down, "no answer"),
             Record::Alive { at: at(5) },
-            change(65, "plc", Health::Down, Health::Up, "answering"),
-            second,
+            Record::Alive { at: at(75) },
+            back,
         ];
-        let report = Report::build(records, 0, at(0), at(70));
+        let report = Report::build(records, 0, at(0), at(90));
         assert_eq!(report.outages.len(), 2, "{:#?}", report.outages);
-        assert!(report.outages.iter().all(|outage| outage.end_unknown));
+        assert_eq!(report.outages[1].end, Some(at(80)));
     }
 
     #[test]
