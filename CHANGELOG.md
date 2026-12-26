@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- After the monitor's computer slept, a device that was down before and answered its first check afterwards could add a second outage of 0 seconds to the shift report. It no longer does.
+- After the monitor's computer slept, a device that was down before and came back during the sleep could add a second, very short outage to the shift report. It no longer does: a recovery line in the log now says when the last failed check began (`last_failed`), and only a failed check after the sleep starts a second outage.
 
 ## 0.3.1
 

@@ -70,6 +70,9 @@ pub struct Event {
     /// Seconds spent in the previous state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_secs: Option<i64>,
+    /// When the last failed check began. Set when a device leaves the down state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failed: Option<DateTime<Utc>>,
     /// True when a person should hear about it.
     pub alert: bool,
 }
@@ -90,6 +93,7 @@ pub struct DeviceState {
     /// Start of the most recent successful check.
     last_ok: Option<DateTime<Utc>>,
     first_failure: Option<DateTime<Utc>>,
+    last_failure: Option<DateTime<Utc>>,
     failures: u32,
     successes: u32,
     warnings: u32,
@@ -111,6 +115,7 @@ impl DeviceState {
             checks_failed: 0,
             last_ok: None,
             first_failure: None,
+            last_failure: None,
             failures: 0,
             successes: 0,
             warnings: 0,
@@ -216,6 +221,7 @@ impl Monitor {
             Err(failure) => {
                 state.checks_failed += 1;
                 state.first_failure.get_or_insert(started);
+                state.last_failure = Some(started);
                 state.failures = state.failures.saturating_add(1);
                 state.successes = 0;
                 state.warnings = 0;
@@ -346,6 +352,7 @@ impl Monitor {
             previous_secs: state
                 .since
                 .map(|start| (since - start).num_seconds().max(0)),
+            last_failed: state.last_failure.filter(|_| from == Health::Down),
             alert: match to {
                 Health::Down | Health::Warning => true,
                 Health::Up => matches!(from, Health::Down | Health::Warning),
@@ -442,6 +449,7 @@ mod tests {
         let up = feed(&mut m, 0, 100, ok());
         assert_eq!(alerts(&up), [("switch", Health::Up)]);
         assert_eq!(up[0].previous_secs, Some(90));
+        assert_eq!(up[0].last_failed, Some(at(20)));
     }
 
     #[test]
